@@ -57,6 +57,47 @@ describe("CSP building", () => {
 	});
 });
 
+describe("processValue", () => {
+	test("resolves values from directives and presets before deduplicating each source list", () => {
+		const params: CSPHeaderParams = {
+			directives: {
+				"img-src": ["cdn.%env%", SELF, false],
+				"connect-src": ["cdn.%env%", "cdn.dev"],
+			},
+			presets: { cdn: { "img-src": ["cdn.dev", "images.dev"] } },
+			processValue: (value, name) => value.replace("%env%", name === "img-src" ? "dev" : "test"),
+		};
+		expect(getCSP(params)).toBe("img-src cdn.dev 'self' images.dev; connect-src cdn.test cdn.dev;");
+	});
+
+	test("processes scalar strings and reportUri as whole values, skipping flags and overridden values", () => {
+		const processValue = jest.fn((value: string, name: CSPDirectiveName) => value.replace("%name%", name));
+		const csp = getCSP({
+			directives: { "report-to": "old", "upgrade-insecure-requests": true, "img-src": [false] },
+			presets: [{ "report-to": "%name%" }],
+			reportUri: "/%name%  /report-uri",
+			processValue,
+		});
+		expect(csp).toBe("report-to report-to; upgrade-insecure-requests; img-src ; report-uri /report-uri  /report-uri;");
+		expect(processValue.mock.calls).toEqual([["%name%", "report-to"], ["/%name%  /report-uri", "report-uri"]]);
+	});
+
+	test("preserves literal lists without a substitution and keeps preset merge behavior", () => {
+		const directives = { "img-src": ["a", "a"], "trusted-types": ["p", "p"] };
+		const expected = "img-src a a; trusted-types p p;";
+		expect(getCSP({ directives })).toBe(expected);
+		expect(getCSP({ directives, processValue: value => value })).toBe(expected);
+		expect(getCSP({ directives, presets: [directives] })).toBe("img-src a; trusted-types p;");
+	});
+
+	test("keeps the first resolved source even when an entry contains several expressions", () => {
+		expect(getCSP({
+			directives: { "img-src": ["a.%env%  b.dev", "a.dev"], "report-uri": "/a  /a" },
+			processValue: value => value.replace("%env%", "dev"),
+		})).toBe("img-src a.dev b.dev; report-uri /a  /a;");
+	});
+});
+
 describe("Empty input", () => {
 	test("should return empty string with no args", () => {
 		expect(getCSP()).toBe("");

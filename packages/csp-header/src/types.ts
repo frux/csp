@@ -36,6 +36,8 @@ export interface CSPHeaderParams {
 	directives?: Partial<CSPDirectives>;
 	presets?: CSPPreset;
 	reportUri?: string;
+	/** Transform a directive value before serializing the policy. */
+	processValue?: (value: string, directive: CSPDirectiveName) => string;
 }
 
 type DirectivesOfType<T> = {

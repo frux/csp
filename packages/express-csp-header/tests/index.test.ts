@@ -76,6 +76,70 @@ describe('report-uri', () => {
 });
 
 describe('tld', () => {
+	test('should expand custom values with the nonce and hostname of each request', () => {
+		const middleware = expressCspHeader({
+			directives: { 'script-src': [NONCE, '%cdn%'], 'style-src': [NONCE] },
+			presets: [{ 'script-src': ['cdn.com'] }],
+			processValue: value => value.replace('%cdn%', 'cdn.%tld%'),
+		});
+		const nonces = new Set<string>();
+		for (const [hostname, sources] of [['app.com', 'cdn.com'], ['app.net', 'cdn.net cdn.com']]) {
+			const req = { hostname } as Request;
+			const res = { locals: {}, set: jest.fn() };
+			middleware(req, res as unknown as Response, () => {});
+
+			expect(res.locals).toEqual({ nonce: req.nonce });
+			expect(res.set).toHaveBeenCalledWith('Content-Security-Policy',
+				`script-src 'nonce-${req.nonce}' ${sources}; style-src 'nonce-${req.nonce}';`);
+			nonces.add(req.nonce);
+		}
+		expect(nonces.size).toBe(2);
+	});
+
+	test.each([
+		{ reportOnly: false, header: 'Content-Security-Policy' },
+		{ reportOnly: true, header: 'Content-Security-Policy-Report-Only' },
+	])('should keep the first occurrence of each source in $header', ({ reportOnly, header }) => {
+		const { res } = execMiddleware({
+			reportOnly,
+			directives: {
+				'frame-src': ['forms.example.com', SELF, 'forms.example.%tld%', '*.example.com'],
+				'form-action': ['forms.example.%tld%', 'https:'],
+			},
+			presets: [{ 'form-action': ['forms.example.com'] }],
+		}, { hostname: 'app.example.com' });
+
+		expect(res.headers[header]).toBe(
+			"frame-src forms.example.com 'self' *.example.com; form-action forms.example.com https:;"
+		);
+	});
+
+	test('should keep repeated reporting and trusted-types values after substitution', () => {
+		const { res } = execMiddleware({
+			directives: {
+				'report-to': 'group-%tld%',
+				'trusted-types': ['policy-%tld%', 'policy-com'],
+			},
+			reportUri: 'https://reports.%tld%/csp  https://reports.com/csp',
+		}, { hostname: 'app.example.com' });
+
+		expect(res.headers['Content-Security-Policy']).toBe(
+			'report-to group-com; trusted-types policy-com policy-com; report-uri https://reports.com/csp  https://reports.com/csp;'
+		);
+	});
+
+	test('should pass deduplicated sources to processCspString and use its result verbatim', () => {
+		const { res } = execMiddleware({
+			directives: { 'frame-src': ['forms.example.com', 'forms.example.%tld%'] },
+			processCspString(cspString) {
+				expect(cspString).toBe('frame-src forms.example.com;');
+				return 'frame-src custom.example custom.example;';
+			},
+		}, { hostname: 'app.example.com' });
+
+		expect(res.headers['Content-Security-Policy']).toBe('frame-src custom.example custom.example;');
+	});
+
 	test('should replace tld', () => {
 		const { res } = execMiddleware(
 			{
