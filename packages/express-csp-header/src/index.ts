@@ -52,10 +52,7 @@ export function expressCspHeader(params?: ExpressCSPParams): RequestHandler {
 			return;
 		}
 
-		const { domainOptions } = params;
 		let cspString = getCspString(req, res, params);
-		cspString = applyNonce(req ,res, cspString);
-		cspString = applyAutoTld(req, cspString, domainOptions);
 		cspString = params.processCspString ? params.processCspString(cspString, req, res) : cspString;
 
 		res.set(params.reportOnly ? CSP_REPORT_ONLY_HEADER : CSP_HEADER, cspString);
@@ -84,40 +81,38 @@ export function expressCspHeader(params?: ExpressCSPParams): RequestHandler {
 }
 
 function getCspString(req: Request, res: Response, params: ExpressCSPParams): string {
-	const { directives, presets, reportUri } = params;
-	const cspHeaderParams: CSPHeaderParams = {
+	const { directives, presets, reportUri, processValue } = params;
+	let tld: string | null | undefined;
+	let nonceSource: string | undefined;
+
+	return getCSP({
 		directives,
 		presets,
-		reportUri: typeof reportUri === 'function' ? reportUri(req, res) : reportUri
-	};
-
-	return getCSP(cspHeaderParams);
-}
-
-function applyNonce(req: Request, res: Response, cspString: string): string {
-	if (cspString.includes(NONCE)) {
-		const nonceValue = randomBytes(16).toString('base64');
-		req.nonce = nonceValue;
-		res.locals.nonce = nonceValue;
-
-		return cspString.replace(new RegExp(NONCE, 'g'), nonce(nonceValue));
-	}
-
-	return cspString;
-}
-
-function applyAutoTld(req: Request, cspString: string, domainOptions?: ParseOptions): string {
-	if (cspString.includes(TLD)) {
-		const tld = parseDomain(req.hostname, domainOptions);
-
-		if (!tld) {
-			return cspString;
+		reportUri: typeof reportUri === 'function' ? reportUri(req, res) : reportUri,
+		processValue(value, directive) {
+			if (processValue) {
+				value = processValue(value, directive);
+			}
+			if (value.includes(NONCE)) {
+				if (!nonceSource) {
+					const nonceValue = randomBytes(16).toString('base64');
+					req.nonce = nonceValue;
+					res.locals.nonce = nonceValue;
+					nonceSource = nonce(nonceValue);
+				}
+				value = value.replaceAll(NONCE, nonceSource);
+			}
+			if (value.includes(TLD)) {
+				if (tld === undefined) {
+					tld = parseDomain(req.hostname, params.domainOptions);
+				}
+				if (tld) {
+					value = value.replaceAll(TLD, tld);
+				}
+			}
+			return value;
 		}
-
-		return cspString.replace(new RegExp(TLD, 'g'), tld);
-	}
-
-	return cspString;
+	});
 }
 
 function parseDomain(hostname: string, domainOptions?: ParseOptions): string | null {

@@ -49,8 +49,22 @@ getCSP({
     directives: { [key: string]: string[] },
     presets: policies[] | { [key: string]: policies },
     reportUri: string,
+    processValue: (value, directive) => string,
     extend: policies // DEPRECATED use presets instead
 }
+```
+
+### Processing values
+
+`processValue(value, directive)` is optional. It receives each string in a list and each scalar string, including the `reportUri` option, after presets have been merged. Boolean flags are skipped. When the callback changes a source list, exact duplicate sources keep their first position.
+
+```js
+getCSP({
+    directives: { 'img-src': ['cdn.%env%', 'cdn.dev'] },
+    processValue: (value, directive) =>
+        directive === 'img-src' ? value.replace('%env%', 'dev') : value
+});
+// "img-src cdn.dev;"
 ```
 
 ## CSP violation report

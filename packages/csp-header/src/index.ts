@@ -4,7 +4,6 @@ import {
 	CSPHeaderParams,
 	CSPDirectives,
 	CSPDirectiveName,
-	CSPDirectiveValue,
 	CSPPreset,
 	CSPPresetsArray,
 	CSPListDirectiveValue,
@@ -18,11 +17,19 @@ export * from "./constants/values";
  * Build CSP header value from params
  */
 export function getCSP(params: CSPHeaderParams = {}): string {
-	const { directives = {}, presets = {}, reportUri } = params;
-	const presetsList = normalizePresetsList(presets);
-	const mergedPolicies = applyPresets(directives, presetsList);
+	const { directives = {}, presets = {}, reportUri, processValue } = params;
+	const mergedPolicies = applyPresets(directives, normalizePresetsList(presets));
+	const parts: string[] = [];
 
-	return policyToString(mergedPolicies, reportUri);
+	for (const [name, value] of mergedPolicies) {
+		if (value) {
+			parts.push(getDirectiveString(name, value, processValue));
+		}
+	}
+	if (reportUri) {
+		parts.push(getDirectiveString("report-uri", reportUri, processValue));
+	}
+	return parts.join(" ");
 }
 
 /**
@@ -32,74 +39,41 @@ export function nonce(nonceKey: string): string {
 	return `'nonce-${nonceKey}'`;
 }
 
-/**
- * Build CSP header value from resolved policy
- */
+// Keep each input list until serialization so preset merges retain their existing semantics.
+type DirectiveInputs = string | boolean | CSPListDirectiveValue[];
 
-function policyToString(
-	directives: Partial<CSPDirectives>,
-	reportUri?: string
-): string {
-	const cspStringParts: string[] = [];
-
-	for (const directiveName in directives) {
-		if (!directives.hasOwnProperty(directiveName)) {
-			continue;
-		}
-
-		const directiveValue = directives[directiveName as keyof CSPDirectives];
-
-		if (!directiveValue) {
-			continue;
-		}
-
-		const directiveRulesString = getDirectiveString(
-			directiveName as CSPDirectiveName,
-			directiveValue
-		);
-
-		if (directiveRulesString) {
-			cspStringParts.push(directiveRulesString);
-		}
-	}
-
-	if (reportUri) {
-		cspStringParts.push(getReportUriDirective(reportUri));
-	}
-
-	return cspStringParts.join(" ");
-}
-
-/**
- * Build directive rules part of CSP header value
- */
 function getDirectiveString(
-	directiveName: CSPDirectiveName,
-	directiveValue: CSPDirectiveValue
+	name: CSPDirectiveName,
+	inputs: DirectiveInputs,
+	processValue: CSPHeaderParams["processValue"]
 ): string {
-	if (typeof directiveValue === "boolean") {
-		return `${directiveName};`;
+	if (typeof inputs === "boolean") {
+		return `${name};`;
+	}
+	const merged = Array.isArray(inputs) && inputs.length > 1;
+	const rules = typeof inputs === "string" ? [inputs] : inputs.flat();
+	const omitNone = merged && rules.some(rule => rule !== NONE);
+	const values = rules.filter((rule): rule is string => !!rule && !(omitNone && rule === NONE));
+	const sourceList = isSourceList(name);
+	if (sourceList && processValue) {
+		const resolved = values.map(value => processValue(value, name));
+		if (resolved.some((value, i) => value !== values[i])) {
+			const sources = resolved.flatMap(value => value.match(/[^\t\n\f\r ]+/g) ?? []);
+			const unique = new Set(sources);
+			const result = unique.size === sources.length ? resolved : [...unique];
+			return `${name} ${result.join(" ")};`;
+		}
 	}
 
-	if (typeof directiveValue === "string") {
-		return `${directiveName} ${directiveValue};`;
-	}
-
-	if (Array.isArray(directiveValue)) {
-		const valueString = (directiveValue as CSPListDirectiveValue)
-			.filter(Boolean)
-			.join(" ");
-		return `${directiveName} ${valueString};`;
-	}
-
-	return "";
+	// Presets deduplicate literal rules. Reporting and other non-source values may then coincide.
+	const distinct = merged ? [...new Set(values)] : values;
+	const result = processValue && !sourceList ? distinct.map(value => processValue(value, name)) : distinct;
+	return `${name} ${result.join(" ")};`;
 }
 
-/**
- * Build report-uri directive
- */
-function getReportUriDirective(reportUri: string): string {
-	return `report-uri ${reportUri};`;
+function isSourceList(name: CSPDirectiveName): boolean {
+	return name.includes("-src") || name === "base-uri" || name === "form-action" ||
+		name === "frame-ancestors" || name === "navigate-to";
 }
 
 /**
@@ -115,65 +89,32 @@ function normalizePresetsList(presets: CSPPreset): CSPPresetsArray {
 function applyPresets(
 	directives: Partial<CSPDirectives>,
 	presets: CSPPresetsArray
-): Partial<CSPDirectives> {
-	const mergedPolicies: Partial<CSPDirectives> = {};
+) {
+	const mergedPolicies = new Map<CSPDirectiveName, DirectiveInputs>();
 
 	for (const preset of [directives, ...presets]) {
 		for (const directiveName in preset) {
-			if (!(directiveName in ALLOWED_DIRECTIVES)) {
+			if (!Object.hasOwn(ALLOWED_DIRECTIVES, directiveName)) {
+				continue;
+			}
+			const name = directiveName as CSPDirectiveName;
+			const value = preset[name];
+			if (value === undefined) {
 				continue;
 			}
 
-			const currentRules =
-				mergedPolicies[directiveName as keyof CSPDirectives];
-			const presetRules = preset[directiveName as keyof CSPDirectives];
-
-			if (presetRules === undefined) {
-				continue;
+			if (Array.isArray(value)) {
+				const lists = mergedPolicies.get(name);
+				if (Array.isArray(lists)) {
+					lists.push(value);
+				} else {
+					mergedPolicies.set(name, [value]);
+				}
+			} else {
+				mergedPolicies.set(name, value);
 			}
-
-			(mergedPolicies[
-				directiveName as keyof CSPDirectives
-			] as CSPDirectiveValue) = mergeDirectiveRules(
-				currentRules,
-				presetRules
-			);
 		}
 	}
 
 	return mergedPolicies;
-}
-
-function mergeDirectiveRules(
-	directiveValue1: CSPDirectiveValue = "",
-	directiveValue2: CSPDirectiveValue = ""
-): CSPDirectiveValue {
-	if (directiveValue1 === undefined) {
-		return directiveValue2;
-	}
-
-	if (directiveValue2 === undefined) {
-		return directiveValue1;
-	}
-
-	if (Array.isArray(directiveValue1) && Array.isArray(directiveValue2)) {
-		const uniqRules = getUniqRules([
-			...directiveValue1,
-			...directiveValue2,
-		]);
-
-		const noneIndex = uniqRules.indexOf(NONE);
-		// Remove "'none'" if there are other rules
-		if (noneIndex >= 0 && uniqRules.length > 1) {
-			uniqRules.splice(noneIndex, 1);
-		}
-
-		return uniqRules;
-	}
-
-	return directiveValue2;
-}
-
-function getUniqRules(rules: CSPListDirectiveValue): CSPListDirectiveValue {
-	return Array.from(new Set(rules));
 }

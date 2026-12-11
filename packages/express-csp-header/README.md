@@ -89,6 +89,8 @@ app.use(expressCspHeader({
 
 ### Custom processing
 
+`processValue(value, directive)` can transform individual values before the middleware expands `%nonce%` and `%tld%`. Use `processCspString` to edit the final header after source deduplication.
+
 ```js
 const { expressCspHeader } = require('express-csp-header');
 
